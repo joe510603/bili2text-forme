@@ -1,7 +1,10 @@
 import os
 import re
 import subprocess
-import glob  # 新增导入
+import glob
+
+# 导入新的下载器
+from downloaders import download_video as multi_platform_download
 
 def ensure_folders_exist(output_dir):
     if not os.path.exists("bilibili_video"):
@@ -44,3 +47,13 @@ def download_video(bv_number):
         print("发生错误:", str(e))
         file_path = ""
     return bv_number
+
+def download_video_multi(url):
+    """
+    多平台视频下载入口
+    参数:
+        url: 视频URL或BV号
+    返回:
+        文件夹名称
+    """
+    return multi_platform_download(url)

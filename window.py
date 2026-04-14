@@ -3,9 +3,12 @@ from ttkbootstrap.constants import *
 import webbrowser
 import re
 import sys
+import os
 import threading
-from utils import download_video
-from exAudio import convert_flv_to_mp3, split_mp3, process_audio_split
+from tkinter import filedialog
+from utils import download_video, download_video_multi
+from exAudio import convert_flv_to_mp3, split_mp3, process_audio_split, process_local_media
+from downloaders import PlatformDetector
 
 speech_to_text = None  # 模型实例
 
@@ -56,31 +59,62 @@ def on_submit_click():
         return
     if open_popup("是否确定生成？可能耗费时间较长", title="提示") == "cancelled":
         return
-    # 提取BV号
-    pattern = r'BV[A-Za-z0-9]+'
-    matches = re.findall(pattern, video_link)
-    if not matches:
-        print("无效的视频链接！")
-        return
-    bv_number = matches[0]
-    print(f"视频链接: {video_link}, BV号: {bv_number}")
-    thread = threading.Thread(target=process_video, args=(bv_number[2:],))
+    
+    # 检测平台
+    selected_platform = platform_var.get()
+    if selected_platform == "自动检测":
+        try:
+            platform = PlatformDetector.detect(video_link)
+            print(f"自动检测到平台: {platform}")
+        except ValueError:
+            # 尝试作为BV号处理
+            platform = "bilibili"
+            print(f"未识别链接，默认使用: Bilibili")
+    else:
+        platform = selected_platform
+        print(f"选择平台: {platform}")
+    
+    # 提取视频ID/URL
+    video_id = video_link.strip()
+    thread = threading.Thread(target=process_video, args=(video_id, platform))
     thread.start()
 
-def process_video(av_number):
+def process_video(video_input, platform):
     print("=" * 10)
-    print("正在下载视频...")
-    file_identifier = download_video(str(av_number))
+    print(f"正在下载视频 ({platform})...")
+    try:
+        file_identifier = download_video_multi(video_input)
+    except Exception as e:
+        print(f"下载失败: {e}")
+        return
+
     print("=" * 10)
     print("正在分割音频...")
     # 使用音频模块处理
     folder_name = process_audio_split(file_identifier)
     print("=" * 10)
     print("正在转换文本（可能耗时较长）...")
-    speech_to_text.run_analysis(folder_name, 
+    speech_to_text.run_analysis(folder_name,
         prompt="以下是普通话的句子。这是一个关于{}的视频。".format(file_identifier))
     output_path = f"outputs/{folder_name}.txt"
     print("转换完成！", output_path)
+
+
+def process_local_video(file_path):
+    """处理本地视频文件转文字"""
+    print("=" * 10)
+    print(f"正在处理本地文件: {file_path}")
+    try:
+        folder_name = process_local_media(file_path)
+        print("=" * 10)
+        print("正在转换文本（可能耗时较长）...")
+        video_name = os.path.splitext(os.path.basename(file_path))[0]
+        speech_to_text.run_analysis(folder_name,
+            prompt="以下是普通话的句子。这是一个关于{}的媒体文件。".format(video_name))
+        output_path = f"outputs/{folder_name}.txt"
+        print("转换完成！", output_path)
+    except Exception as e:
+        print(f"处理失败: {e}")
 
 def on_generate_again_click():
     print("再次生成...")
@@ -181,11 +215,22 @@ def redirect_system_io():
     sys.stderr = StdoutRedirector()
 
 def main():
-    global video_link_entry, log_text, model_var
-    app = ttk.Window("Bili2Text - By Lanbin | www.lanbin.top", themename="litera")
+    global video_link_entry, log_text, model_var, platform_var, local_video_path
+    app = ttk.Window("Bili2Text - 多平台音视频转写工具", themename="litera")
     app.geometry("820x540")
     app.iconbitmap("favicon.ico")
-    ttk.Label(app, text="Bilibili To Text", font=("Helvetica", 16)).pack(pady=10)
+    local_video_path = {"path": ""}
+    ttk.Label(app, text="Bili2Text - 多平台音视频转写工具", font=("Helvetica", 16)).pack(pady=10)
+    
+    # 平台选择
+    platform_frame = ttk.Frame(app)
+    platform_frame.pack(fill=X, padx=20, pady=5)
+    ttk.Label(platform_frame, text="选择平台:").pack(side=LEFT, padx=5)
+    platform_var = ttk.StringVar(value="自动检测")
+    platform_combobox = ttk.Combobox(platform_frame, textvariable=platform_var, 
+                                      values=["自动检测", "bilibili", "douyin", "xiaohongshu"],
+                                      state="readonly", width=15)
+    platform_combobox.pack(side=LEFT, padx=5)
     
     video_link_frame = ttk.Frame(app)
     video_link_entry = ttk.Entry(video_link_frame)
@@ -194,8 +239,54 @@ def main():
     load_whisper_button.pack(side=RIGHT, padx=5)
     submit_button = ttk.Button(video_link_frame, text="下载视频", command=on_submit_click)
     submit_button.pack(side=RIGHT, padx=5)
-    video_link_frame.pack(fill=X, padx=20)
-    
+    video_link_frame.pack(fill=X, padx=20, pady=5)
+
+    # 本地媒体选择区域（支持视频和音频）
+    local_video_frame = ttk.Frame(app)
+    local_video_label = ttk.Label(local_video_frame, text="本地媒体:")
+    local_video_label.pack(side=LEFT, padx=5)
+    local_video_display = ttk.Label(local_video_frame, text="未选择文件", foreground="gray")
+    local_video_display.pack(side=LEFT, expand=YES, fill=X)
+
+    def on_select_local_video():
+        file_path = filedialog.askopenfilename(
+            title="选择本地媒体文件（视频或音频）",
+            filetypes=[
+                ("视频文件", "*.mp4 *.avi *.mkv *.flv *.mov *.wmv *.webm *.mpg *.mpeg *.3gp"),
+                ("音频文件", "*.mp3 *.wav *.m4a *.flac *.aac *.ogg *.wma *.aiff *.ape *.opus"),
+                ("所有文件", "*.*")
+            ]
+        )
+        if file_path:
+            local_video_path["path"] = file_path
+            filename = os.path.basename(file_path)
+            local_video_display.config(text=filename, foreground="black")
+            print(f"已选择本地视频: {file_path}")
+        else:
+            local_video_path["path"] = ""
+            local_video_display.config(text="未选择文件", foreground="gray")
+
+    select_local_button = ttk.Button(local_video_frame, text="选择本地文件", command=on_select_local_video, bootstyle="info-outline")
+    select_local_button.pack(side=RIGHT, padx=5)
+
+    def on_submit_local_click():
+        global speech_to_text
+        if speech_to_text is None:
+            print("Whisper未加载！请点击加载Whisper按钮。")
+            return
+        file_path = local_video_path["path"]
+        if not file_path:
+            print("请先选择本地媒体文件！")
+            return
+        if open_popup("是否确定生成？可能耗费时间较长", title="提示") == "cancelled":
+            return
+        thread = threading.Thread(target=process_local_video, args=(file_path,))
+        thread.start()
+
+    local_submit_button = ttk.Button(local_video_frame, text="转换本地文件", command=on_submit_local_click, bootstyle="warning")
+    local_submit_button.pack(side=RIGHT, padx=5)
+    local_video_frame.pack(fill=X, padx=20, pady=5)
+
     log_text = ttk.ScrolledText(app, height=10, state="disabled")
     log_text.pack(padx=20, pady=10, fill=BOTH, expand=YES)
     
@@ -221,8 +312,8 @@ def main():
     footer_frame.pack(side=BOTTOM, fill=X)
     author_label = ttk.Label(footer_frame, text="作者：Lanbin")
     author_label.pack(side=LEFT, padx=10, pady=10)
-    version_var = ttk.StringVar(value="2.0.0")
-    version_label = ttk.Label(footer_frame, text="版本 " + version_var.get(), foreground="gray")
+    version_var = ttk.StringVar(value="3.1.0")
+    version_label = ttk.Label(footer_frame, text="版本 " + version_var.get() + "  |  支持本地音频", foreground="gray")
     version_label.pack(side=LEFT, padx=10, pady=10)
     github_link = ttk.Label(footer_frame, text="开源仓库", cursor="hand2", bootstyle=PRIMARY)
     github_link.pack(side=LEFT, padx=10, pady=10)
